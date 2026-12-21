@@ -1,7 +1,7 @@
 #include "mqtt_manager.h"
 #include "device_identity.h"
 #include "ha_discovery.h"
-#include <ESP8266WiFi.h>
+#include "connectivity.h"
 #include "config.h"
 #include "secrets.h"
 
