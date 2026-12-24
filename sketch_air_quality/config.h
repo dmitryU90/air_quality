@@ -22,3 +22,11 @@ static constexpr auto& HA_DEVICE_NAME = DEVICE_NAME;
 constexpr unsigned long SAMPLE_INTERVAL_MS  = 60000UL;   // 1 min
 constexpr unsigned long PUBLISH_INTERVAL_MS = 300000UL;  // 5 min
 constexpr uint16_t MQTT_BUFFER_SIZE = 1024;
+
+constexpr bool STATUS_LED_ENABLED = true;
+constexpr uint8_t LED_BRIGHTNESS_NORMAL = 12;
+constexpr uint8_t LED_BRIGHTNESS_STARTUP = 25;
+constexpr uint8_t LED_BRIGHTNESS_WARNING = 38;
+constexpr uint8_t LED_BRIGHTNESS_ERROR = 64;
+constexpr uint32_t LED_HEARTBEAT_INTERVAL_MS = 10000;
+constexpr uint32_t LED_HEARTBEAT_DURATION_MS = 100;
