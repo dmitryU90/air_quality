@@ -1,4 +1,5 @@
 #include "sensors.h"
+#include "status_led.h"
 #include "board_pins.h"
 #include <Arduino.h>
 #include <Wire.h>
@@ -29,6 +30,7 @@ void beginSensors() {
   Serial.println("Init CCS811...");
   if (!mySensor.begin()) {
     Serial.println("CCS811 error. Check wiring.");
+    StatusLed::setState(StatusLed::State::Halted);
     while (1) delay(1000);
   }
   mySensor.setDriveMode(3);
@@ -42,6 +44,7 @@ void beginSensors() {
   Serial.println("Init BMP280...");
   if (!bmp.begin(0x76)) {
     Serial.println("BMP280 not found at 0x76");
+    StatusLed::setState(StatusLed::State::Halted);
     while (1) delay(1000);
   }
   bmp.setSampling(Adafruit_BMP280::MODE_NORMAL,

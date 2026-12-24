@@ -67,6 +67,37 @@ The planned OLED shares SDA/SCL. GPIO6, GPIO7, GPIO0 and GPIO1 are reserved
 for Up, Down, OK and Back respectively. Display and button support is pending.
 
 ---
+## Built-in RGB status LED
+
+The ESP32C6 Dev Module variant maps `RGB_BUILTIN` to GPIO8. The Arduino
+driver uses GRB order by default. Verify colors on your board revision.
+In `config.h` set `STATUS_LED_ENABLED` to false to turn the LED off.
+Brightness levels range from 0 to 255. The onboard power LED is separate.
+
+| Signal | Meaning |
+| --- | --- |
+| White | Boot |
+| Purple, slow | Sensor initialization |
+| Blue, slow / fast | First Wi-Fi connection / reconnect |
+| Yellow, slow / fast | MQTT connection / failed attempt or reconnect |
+| Green, 100 ms every 10 s | Main loop heartbeat |
+| Cyan, 200 ms | Sampling started |
+| Two green flashes | All attempted measurement writes succeeded locally (MQTT QoS 0, no broker acknowledgement) |
+| Orange bursts | Missing sensor readings, see codes below |
+| Red, fast for 2 s | At least one measurement write failed |
+| Solid red | Startup halted on CCS811 or BMP280 initialization failure |
+
+Slow means 1 Hz and fast means 4 Hz. Brief startup stages can pass too
+quickly to see. A separate FreeRTOS task drives the LED every 20 ms, even
+when connection calls block. Only the main loop requests heartbeats.
+Connection states override measurement signals. Orange codes suppress
+normal activity until valid readings return.
+
+Count orange flashes between five-second pauses. Multiple codes rotate.
+1 = CCS811 (two consecutive missing readings), 2 = Si7021, 3 = BMP280,
+4 = DHT21, 5 = PMS. These codes reflect missing samples. They cannot detect
+a sensor returning plausible but incorrect values.
+
 # 📡 MQTT Topics
 
 Base topic:
@@ -246,6 +277,7 @@ sketch_air_quality/
   config.h, board_pins.h     identity, timing and GPIO
   device_identity.*          MQTT and HA identity
   sensor_data.h, sensors.*   readings and sensor drivers
+  status_led.*               onboard RGB patterns and sensor fault codes
   filtering.*                median filtering
   connectivity.*             Wi-Fi
   mqtt_manager.*             MQTT connection and measurements
