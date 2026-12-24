@@ -1,7 +1,7 @@
 #include "sensors.h"
-#include "status_led.h"
 #include "board_pins.h"
-#include <Arduino.h>
+#include "health_monitor.h"
+#include "sensor_validation.h"
 #include <Wire.h>
 #include <HardwareSerial.h>
 #include "SparkFunCCS811.h"
@@ -11,133 +11,261 @@
 #include <DHT.h>
 
 namespace {
-#define CCS811_ADDR 0x5A
-#define DHT_TYPE  DHT21  // For AM2301A / DHT21
-
-CCS811 mySensor(CCS811_ADDR);
-Weather sensor;              // Si7021 lib calls it Weather
+constexpr uint8_t addresses[] = {0x5A, 0x40, 0x76};
+CCS811 gas(addresses[CCS]);
+Weather climate;
 Adafruit_BMP280 bmp;
-DHT dht(DHT_PIN, DHT_TYPE);
+DHT dht(DHT_PIN, DHT21);
+PMS pms(Serial1);
+PMS::DATA frame;
+SensorData current;
+bool busReady = false, busFault = false, pending = false, waiting = false;
+uint64_t nextBusCheck = 0, deadline = 0, gasReadyAt = 0;
+uint64_t pmsReadyAt = 0, gasDeadline = 0, gasNextPoll = 0;
+bool gasPending = false;
+uint64_t gasStartedAt = 0;
+bool gasAwaitingFirst = false;
 
-HardwareSerial& pmsSerial = Serial1;
-PMS pms(pmsSerial);
-PMS::DATA pmsData;
+bool readGasBytes(uint8_t reg, uint8_t* bytes, size_t count);
+
+bool probe(unsigned id) {
+  if (!busReady) return false;
+  if (id == CCS) {
+    uint8_t chip;
+    return readGasBytes(CSS811_HW_ID, &chip, 1) && chip == 0x81;
+  }
+  Wire.beginTransmission(addresses[id]);
+  return Wire.endTransmission() == 0;
+}
+
+void initBus() {
+  busReady = Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+  if (busReady) Wire.setTimeOut(I2C_TIMEOUT_MS);
+}
+
+// SparkFun 2.0.1 multiReadRegister can report success on a short read.
+bool readGasBytes(uint8_t reg, uint8_t* bytes, size_t count) {
+  Wire.beginTransmission(addresses[CCS]);
+  Wire.write(reg);
+  if (Wire.endTransmission() != 0 || Wire.requestFrom(addresses[CCS], count) != count)
+    return false;
+  for (size_t i = 0; i < count; ++i) {
+    int value = Wire.read();
+    if (value < 0) return false;
+    bytes[i] = value;
+  }
+  return true;
+}
+
+void pollGas() {
+  auto& h = health[CCS];
+  const auto now = uptimeMs();
+  if (!gasPending || now < gasNextPoll) return;
+  gasPending = false;
+  uint8_t status;
+  if (!readGasBytes(CSS811_STATUS, &status, 1)) {
+    h.fail("CCS811 status I2C read failed");
+    return;
+  }
+  if (status & 1) {
+    uint8_t code = 0;
+    const bool readOk = readGasBytes(CSS811_ERROR_ID, &code, 1);
+    Serial.printf("CCS811 STATUS=0x%02X ERROR_ID=0x%02X read=%d\n", status, code, readOk);
+    h.fail("CCS811 device error");
+    return;
+  }
+  if (!(status & 0x08)) {
+    if (now < gasDeadline) {
+      gasPending = true;
+      gasNextPoll = now + 500;
+    } else {
+      Serial.printf("CCS811 DATA_READY timeout STATUS=0x%02X\n", status);
+      h.fail("CCS811 not ready");
+    }
+    return;
+  }
+  uint8_t data[4];
+  if (!readGasBytes(CSS811_ALG_RESULT_DATA, data, sizeof(data))) {
+    h.fail("CCS811 short read");
+    return;
+  }
+  const int co2 = (data[0] << 8) | data[1];
+  const int tvoc = (data[2] << 8) | data[3];
+  if (gasStartupZero(co2, tvoc, gasAwaitingFirst, now - gasStartedAt)) {
+    Serial.printf("CCS811 warming: eCO2=0 TVOC=0, elapsed=%us STATUS=0x%02X\n",
+                  unsigned((now - gasStartedAt) / 1000), status);
+    return; // Keep both fields NaN, without resetting the sensor or its timer.
+  }
+  if (!validGas(co2, tvoc)) {
+    Serial.printf("CCS811 rejected eCO2=%d TVOC=%d\n", co2, tvoc);
+    h.fail("CCS811 invalid result");
+    return;
+  }
+  if (gasAwaitingFirst) {
+    Serial.printf("CCS811 first valid reading after %us: eCO2=%d TVOC=%d\n",
+                  unsigned((now - gasStartedAt) / 1000), co2, tvoc);
+    gasAwaitingFirst = false;
+  }
+  current.co2 = co2;
+  current.tvoc = tvoc;
+  h.success();
+}
+
+void initSensor(unsigned id) {
+  auto& h = health[id];
+  h.phase = Phase::Recovering;
+  h.lastAttempt = uptimeMs();
+  bool ok = id > BMP || probe(id);
+  if (ok) switch (id) {
+    case CCS: {
+      auto rc = gas.beginWithStatus();
+      if (rc == CCS811Core::CCS811_Stat_SUCCESS) rc = gas.setDriveMode(3);
+      ok = rc == CCS811Core::CCS811_Stat_SUCCESS;
+      Serial.printf("CCS811 init: %s\n", gas.statusString(rc));
+      gasStartedAt = uptimeMs();
+      gasAwaitingFirst = ok;
+      gasReadyAt = gasStartedAt + SAMPLE_INTERVAL_MS;
+      break;
+    }
+    case SI: ok = climate.begin(); break;
+    case BMP:
+      ok = bmp.begin(addresses[BMP]);
+      if (ok) bmp.setSampling(Adafruit_BMP280::MODE_NORMAL, Adafruit_BMP280::SAMPLING_X2,
+          Adafruit_BMP280::SAMPLING_X16, Adafruit_BMP280::FILTER_X16, Adafruit_BMP280::STANDBY_MS_500);
+      break;
+    case DHT_SENSOR: dht.begin(); break;
+    case PARTICLES:
+      if (h.failures) Serial1.end();
+      Serial1.begin(9600, SERIAL_8N1, PMS_RX_PIN, PMS_TX_PIN);
+      pms.passiveMode();
+      pms.wakeUp();
+      pmsReadyAt = uptimeMs() + 30000;
+      break;
+  }
+  if (ok) h.phase = Phase::Warming;
+  else h.fail("init", true);
+}
+
+void checkBus() {
+  unsigned missing = 0;
+  for (unsigned i = CCS; i <= BMP; ++i) if (!probe(i)) ++missing;
+  const bool wasFault = busFault;
+  busFault = !busReady || missing >= 2;
+  nextBusCheck = uptimeMs() + SENSOR_RETRY_MIN_MS;
+  if (!busFault || (wasFault && missing < 3)) return;
+  // Restart the shared controller only on a bus-wide failure.
+  if (busReady) Wire.end();
+  initBus();
+  missing = 0;
+  for (unsigned i = CCS; i <= BMP; ++i) {
+    if (!probe(i)) {
+      ++missing;
+      continue;
+    }
+    if (!health[i].ready() && uptimeMs() >= health[i].retryAt) initSensor(i);
+  }
+  busFault = missing >= 2;
+}
 } // namespace
 
 void beginSensors() {
-  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
-
-  Serial.println("Init CCS811...");
-  if (!mySensor.begin()) {
-    Serial.println("CCS811 error. Check wiring.");
-    StatusLed::setState(StatusLed::State::Halted);
-    while (1) delay(1000);
-  }
-  mySensor.setDriveMode(3);
-
-  Serial.println("Init Si7021...");
-  sensor.begin();
-
-  Serial.println("Init DHT21...");
-  dht.begin();
-
-  Serial.println("Init BMP280...");
-  if (!bmp.begin(0x76)) {
-    Serial.println("BMP280 not found at 0x76");
-    StatusLed::setState(StatusLed::State::Halted);
-    while (1) delay(1000);
-  }
-  bmp.setSampling(Adafruit_BMP280::MODE_NORMAL,
-                  Adafruit_BMP280::SAMPLING_X2,
-                  Adafruit_BMP280::SAMPLING_X16,
-                  Adafruit_BMP280::FILTER_X16,
-                  Adafruit_BMP280::STANDBY_MS_500);
-
-  Serial.println("Init PMS...");
-  pmsSerial.begin(9600, SERIAL_8N1, PMS_RX_PIN, PMS_TX_PIN);
-  pms.passiveMode();
-  pms.wakeUp();
+  initBus();
+  for (unsigned i = 0; i < SENSOR_COUNT; ++i) initSensor(i);
+  checkBus();
+  updateProblems(busFault);
 }
 
-SensorData sampleSensorsOnce() {
-  SensorData sample;
-  Serial.println("----- SAMPLE START -----");
-
-  // Si7021
-  float humidity = sensor.getRH();
-  float temp = sensor.getTemp();
-  bool envCompSet = false;
-
-  if (!isnan(humidity) && !isnan(temp)) {
-    sample.hum = humidity;
-    sample.tempSi = temp;
-    Serial.printf("Si7021 sample: T=%.2f C, RH=%.1f %%\n", temp, humidity);
-
-    // compensation for CCS811
-    mySensor.setEnvironmentalData(humidity, temp);
-    envCompSet = true;
-  } else {
-    Serial.println("Si7021 sample invalid");
+void maintainSensors() {
+  if (pending) return;
+  const auto now = uptimeMs();
+  if (now >= nextBusCheck) {
+    checkBus();
+    updateProblems(busFault);
   }
-
-  // DHT21 / AM2301A
-  float dhtHumidity = dht.readHumidity();
-  float dhtTemp = dht.readTemperature();
-
-  if (!isnan(dhtHumidity) && !isnan(dhtTemp)) {
-    sample.dhtHum = dhtHumidity;
-    sample.dhtTemp = dhtTemp;
-    Serial.printf("DHT21 sample: T=%.2f C, RH=%.1f %%\n", dhtTemp, dhtHumidity);
-
-    // Optional fallback compensation for CCS811 if Si7021 failed
-    if (!envCompSet) {
-      mySensor.setEnvironmentalData(dhtHumidity, dhtTemp);
-      envCompSet = true;
+  for (auto& h : health) {
+    if (h.phase == Phase::Offline && now >= h.retryAt) {
+      initSensor(&h - health);
+      updateProblems(busFault);
     }
-  } else {
-    Serial.println("DHT21 sample invalid");
   }
+}
 
-  // CCS811
-  if (mySensor.dataAvailable()) {
-    mySensor.readAlgorithmResults();
-    int co2 = mySensor.getCO2();
-    int tvoc = mySensor.getTVOC();
-
-    sample.co2 = (float)co2;
-    sample.tvoc = (float)tvoc;
-
-    Serial.printf("CCS811 sample: CO2=%d ppm, TVOC=%d ppb\n", co2, tvoc);
-  } else {
-    Serial.println("CCS811: no new data");
+void startSample() {
+  pending = true;
+  current = SensorData{};
+  for (auto& h : health) if (h.ready()) h.lastAttempt = uptimeMs();
+  if (health[SI].ready()) {
+    if (probe(SI)) {
+      current.hum = climate.getRH();
+      current.tempSi = climate.getTemp();
+    }
+    if (validClimate(current.tempSi, current.hum)) health[SI].success();
+    else {
+      current.tempSi = current.hum = NAN;
+      health[SI].fail("invalid Si7021");
+    }
   }
-
-  // BMP280
-  float bmpTemp = bmp.readTemperature();
-  float pressure_hPa = bmp.readPressure() / 100.0f;
-
-  if (!isnan(bmpTemp) && !isnan(pressure_hPa)) {
-    sample.bmpTemp = bmpTemp;
-    sample.pressure = pressure_hPa;
-    Serial.printf("BMP280 sample: T=%.2f C, P=%.1f hPa\n", bmpTemp, pressure_hPa);
-  } else {
-    Serial.println("BMP280 sample invalid");
+  if (health[DHT_SENSOR].ready()) {
+    const float rh = dht.readHumidity(), t = dht.readTemperature();
+    if (validClimate(t, rh)) {
+      current.dhtTemp = t;
+      current.dhtHum = rh;
+      health[DHT_SENSOR].success();
+    } else health[DHT_SENSOR].fail("invalid DHT21");
   }
-
-  // PMS
-  Serial.println("PMS: request read...");
-  pms.requestRead();
-  if (pms.readUntil(pmsData, 1000)) {
-    sample.pm1 = (float)pmsData.PM_AE_UG_1_0;
-    sample.pm25 = (float)pmsData.PM_AE_UG_2_5;
-    sample.pm10 = (float)pmsData.PM_AE_UG_10_0;
-
-    Serial.printf("PMS sample: PM1=%d, PM2.5=%d, PM10=%d (ug/m3)\n",
-                  pmsData.PM_AE_UG_1_0, pmsData.PM_AE_UG_2_5, pmsData.PM_AE_UG_10_0);
-  } else {
-    Serial.println("PMS: no data");
+  // Drive mode 3 has an independent 60 s clock. Allow for phase drift.
+  if (health[CCS].ready()) {
+    if (isfinite(current.hum)) gas.setEnvironmentalData(current.hum, current.tempSi);
+    else if (isfinite(current.dhtHum)) gas.setEnvironmentalData(current.dhtHum, current.dhtTemp);
+    gasPending = uptimeMs() >= gasReadyAt;
+    gasNextPoll = uptimeMs();
+    gasDeadline = gasNextPoll + 10000;
+    pollGas();
   }
+  if (health[BMP].ready()) {
+    if (probe(BMP)) {
+      current.bmpTemp = bmp.readTemperature();
+      current.pressure = bmp.readPressure() / 100.0f;
+    }
+    if (validPressure(current.bmpTemp, current.pressure)) health[BMP].success();
+    else {
+      current.bmpTemp = current.pressure = NAN;
+      health[BMP].fail("invalid BMP280");
+    }
+  }
+  waiting = health[PARTICLES].ready() && uptimeMs() >= pmsReadyAt;
+  if (waiting) {
+    for (int i = 0; i < 256 && Serial1.available(); ++i) Serial1.read();
+    pms.requestRead();
+    deadline = uptimeMs() + PMS_TIMEOUT_MS;
+  }
+}
 
-  Serial.println("----- SAMPLE END -----");
-  return sample;
+bool finishSample(SensorData& result) {
+  if (!pending) return false;
+  pollGas();
+  if (waiting) {
+    for (int i = 0; i < 64 && Serial1.available(); ++i) {
+      if (!pms.read(frame)) continue;
+      current.pm1 = frame.PM_AE_UG_1_0;
+      current.pm25 = frame.PM_AE_UG_2_5;
+      current.pm10 = frame.PM_AE_UG_10_0;
+      health[PARTICLES].success();
+      waiting = false;
+      break;
+    }
+    if (waiting && uptimeMs() < deadline) return false;
+    if (waiting) {
+      health[PARTICLES].fail("PMS timeout");
+      waiting = false;
+    }
+  }
+  if (gasPending) return false;
+  Serial.printf("Sample: Si=%.1f DHT=%.1f BMP=%.1f hPa=%.1f eCO2=%.0f TVOC=%.0f PM25=%.0f\n",
+                current.tempSi, current.dhtTemp, current.bmpTemp, current.pressure,
+                current.co2, current.tvoc, current.pm25);
+  pending = false;
+  result = current;
+  updateProblems(busFault);
+  return true;
 }

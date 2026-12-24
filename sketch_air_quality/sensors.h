@@ -1,6 +1,7 @@
 #pragma once
-
 #include "sensor_data.h"
 
 void beginSensors();
-SensorData sampleSensorsOnce();
+void startSample();
+bool finishSample(SensorData& result);
+void maintainSensors();

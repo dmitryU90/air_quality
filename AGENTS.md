@@ -9,9 +9,12 @@ Si7021 1.0.3 (missing return from Weather::begin). Avoid global installs.
 
 The .ino schedules measurements and publication. sensors.cpp owns I2C, DHT and PMS.
 board_pins.h maps GPIO. sensor_data.h carries readings to filtering.cpp.
-connectivity.cpp handles Wi-Fi. mqtt_manager.cpp publishes via PubSubClient.
+Only network_task.cpp's task may use Wi-Fi and PubSubClient. Pass complete
+filtered windows through enqueueMeasurement. Only the main loop touches
+sensor drivers and health records. Other tasks read the atomic fault mask.
+Check timing and validation with `g++ -std=c++17 -fsyntax-only tests/reliability.cpp`.
 device_identity.cpp, config.h and ha_discovery.cpp define HA identity and discovery.
-Preserve 0023E504, all 11 unique IDs, state topics and availability.
+Preserve 0023E504, all 11 measurement IDs, 16 diagnostic IDs, topics and availability.
 Use -Development for a second device. Never connect two production clients at once.
 
 Do not print or commit secrets.h, build caches, firmware, or verbose logs.

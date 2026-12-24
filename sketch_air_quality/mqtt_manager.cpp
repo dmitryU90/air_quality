@@ -1,119 +1,164 @@
-#include "status_led.h"
 #include "mqtt_manager.h"
+#include "health_monitor.h"
+#include "diagnostics.h"
+#include "status_led.h"
 #include "device_identity.h"
 #include "ha_discovery.h"
-#include "connectivity.h"
-#include "config.h"
+#include "watchdog.h"
+#include <WiFi.h>
 #include "secrets.h"
 
 namespace {
-// Topics
-String baseTopic;
-String availTopic;
+WiFiClient transport;
+PubSubClient mqtt(transport);
+String base, availability, clientId;
+Retry connectRetry, publishRetry;
+bool configured = false, connectedBefore = false, session = false, discovery = false;
+bool subscribed = false;
+uint64_t nextDiagnostics = 0;
+uint32_t reportedMask = UINT32_MAX;
 
-// MQTT client
-WiFiClient espClient;
-PubSubClient mqtt(espClient);
+struct Channel {
+  const char* suffix;
+  float SensorData::*field;
+  unsigned precision;
+  SensorId sensor;
+  String topic;
+  float value = NAN;
+  uint64_t timestamp = 0;
+  bool dirty = false;
+};
+Channel channels[] = {
+  {"co2",&SensorData::co2,0,CCS}, {"tvoc",&SensorData::tvoc,0,CCS},
+  {"humidity",&SensorData::hum,1,SI}, {"temperature",&SensorData::tempSi,2,SI},
+  {"dht_humidity",&SensorData::dhtHum,1,DHT_SENSOR}, {"dht_temperature",&SensorData::dhtTemp,2,DHT_SENSOR},
+  {"bmp_temperature",&SensorData::bmpTemp,2,BMP}, {"pressure",&SensorData::pressure,1,BMP},
+  {"pm1_0",&SensorData::pm1,0,PARTICLES}, {"pm2_5",&SensorData::pm25,0,PARTICLES},
+  {"pm10",&SensorData::pm10,0,PARTICLES}
+};
 
-bool mqttConnect() {
-  if (mqtt.connected()) return true;
+void refresh() {
+  discovery = true;
+  nextDiagnostics = 0;
+  for (auto& c : channels) c.dirty = isfinite(c.value);
+}
 
-  String clientId = deviceIdentifier();
-  Serial.print("MQTT connecting as ");
-  Serial.println(clientId);
+void onMessage(char* topic, byte* data, unsigned length) {
+  if (!strcmp(topic,"homeassistant/status") && length == 6 && !memcmp(data,"online",6))
+    refresh(); // Publish after mqtt.loop() releases the shared packet buffer.
+}
 
-  bool ok = mqtt.connect(
-    clientId.c_str(),
-    MQTT_USER,
-    MQTT_PASS,
-    availTopic.c_str(),
-    0,
-    true,
-    "offline"
-  );
-
-  if (!ok) {
-    StatusLed::setState(StatusLed::State::MqttLost);
-    Serial.print("MQTT connect failed, rc=");
-    Serial.println(mqtt.state());
+bool connectBroker() {
+  if (!configured) configured = mqtt.setBufferSize(MQTT_BUFFER_SIZE);
+  if (!configured || !mqtt.connect(clientId.c_str(), MQTT_USER, MQTT_PASS,
+                                  availability.c_str(), 0, true, "offline")) {
+    Serial.printf("MQTT connection failed: %d\n", mqtt.state());
     return false;
   }
-
-  mqtt.publish(availTopic.c_str(), "online", true);
-  publishAllDiscovery(mqtt, baseTopic, availTopic);
+  if (connectedBefore) ++stats.mqttReconnects;
+  connectedBefore = true;
+  subscribed = false;
+  refresh();
+  publishRetry.reset();
   return true;
 }
 
-bool publishFloat(const String& topic, float val, uint8_t decimals = 2) {
-  char buf[32];
-  dtostrf(val, 0, decimals, buf);
-  return mqtt.publish(topic.c_str(), buf, false);
+bool announce() {
+  if (!subscribed) subscribed = mqtt.subscribe("homeassistant/status");
+  if (!subscribed ||
+      !mqtt.publish(availability.c_str(), "online", true) ||
+      !publishAllDiscovery(mqtt, base, availability)) return false;
+  return !DIAGNOSTICS_ENABLED || publishDiagnosticDiscovery(mqtt, base, availability);
 }
 
-bool publishInt(const String& topic, int val) {
-  char buf[16];
-  snprintf(buf, sizeof(buf), "%d", val);
-  return mqtt.publish(topic.c_str(), buf, false);
+bool sendReadings() {
+  unsigned sent = 0;
+  for (auto& c : channels) {
+    if (!c.dirty) continue;
+    // Never replay a previous window as a fresh measurement after a long outage.
+    if (!freshMeasurement(uptimeMs(), c.timestamp)) {
+      c.dirty = false;
+      continue;
+    }
+    char text[32];
+    if (c.precision) dtostrf(c.value, 0, c.precision, text);
+    else snprintf(text, sizeof(text), "%d", int(roundf(c.value)));
+    if (!mqtt.publish(c.topic.c_str(), text, false)) {
+      Serial.printf("MQTT measurement failed: %s, rc=%d\n", c.suffix, mqtt.state());
+      return false;
+    }
+    c.dirty = false;
+    ++sent;
+    feedWatchdog();
+  }
+  if (sent) {
+    Serial.printf("MQTT measurements sent: %u/11\n", sent);
+    StatusLed::notify(StatusLed::Event::Published);
+  }
+  return true;
 }
-} // namespace
+}
 
 void beginMqtt() {
-  StatusLed::setState(StatusLed::State::MqttConnecting);
+  transport.setConnectionTimeout(TCP_CONNECT_MS);
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
-  mqtt.setBufferSize(MQTT_BUFFER_SIZE);
-
-  baseTopic = mqttBaseTopic();
-  availTopic = baseTopic + "/availability";
-  mqttConnect();
+  mqtt.setSocketTimeout(MQTT_SOCKET_TIMEOUT_SEC);
+  mqtt.setKeepAlive(MQTT_KEEPALIVE_SEC);
+  mqtt.setCallback(onMessage);
+  base = mqttBaseTopic();
+  availability = base + "/availability";
+  clientId = deviceIdentifier();
+  for (auto& c : channels) c.topic = base + "/" + c.suffix;
 }
 
-void maintainMqtt() {
-  if (!mqtt.connected()) {
+void cacheMeasurement(const Measurement& update) {
+  for (auto& c : channels) {
+    const float v = update.values.*(c.field);
+    if (!isfinite(v)) continue;
+    c.value = v;
+    c.timestamp = update.captured[c.sensor];
+    c.dirty = true;
+  }
+}
+
+void maintainMqtt(bool wifi) {
+  if (!wifi) {
+    if (session) transport.stop();
+    session = false;
+    connectRetry.reset();
+    return;
+  }
+  if (!session) {
+    if (uptimeMs() < connectRetry.at) return;
+    if (!connectBroker()) {
+      StatusLed::setState(StatusLed::State::MqttLost);
+      connectRetry.defer();
+      return;
+    }
+    session = true;
+    connectRetry.reset();
+  }
+  if (!mqtt.loop()) {
+    session = false;
     StatusLed::setState(StatusLed::State::MqttLost);
-    mqttConnect();
-  }
-  if (mqtt.loop()) StatusLed::setState(StatusLed::State::Running);
-  else StatusLed::setState(StatusLed::State::MqttLost);
-}
-
-void publishFilteredData(const SensorData& data) {
-  if (!mqtt.connected()) {
-    Serial.println("MQTT not connected, publish skipped");
+    connectRetry.defer();
     return;
   }
-
-  bool attempted = false;
-  bool success = true;
-  auto record = [&](bool ok) {
-    attempted = true;
-    success &= ok;
-  };
-
-  if (!isnan(data.co2)) record(publishInt(baseTopic + "/co2", (int)roundf(data.co2)));
-  if (!isnan(data.tvoc)) record(publishInt(baseTopic + "/tvoc", (int)roundf(data.tvoc)));
-
-  if (!isnan(data.hum)) record(publishFloat(baseTopic + "/humidity", data.hum, 1));
-  if (!isnan(data.tempSi)) record(publishFloat(baseTopic + "/temperature", data.tempSi, 2));
-
-  if (!isnan(data.dhtHum)) record(publishFloat(baseTopic + "/dht_humidity", data.dhtHum, 1));
-  if (!isnan(data.dhtTemp)) record(publishFloat(baseTopic + "/dht_temperature", data.dhtTemp, 2));
-
-  if (!isnan(data.bmpTemp)) record(publishFloat(baseTopic + "/bmp_temperature", data.bmpTemp, 2));
-  if (!isnan(data.pressure)) record(publishFloat(baseTopic + "/pressure", data.pressure, 1));
-
-  if (!isnan(data.pm1)) record(publishInt(baseTopic + "/pm1_0", (int)roundf(data.pm1)));
-  if (!isnan(data.pm25)) record(publishInt(baseTopic + "/pm2_5", (int)roundf(data.pm25)));
-  if (!isnan(data.pm10)) record(publishInt(baseTopic + "/pm10", (int)roundf(data.pm10)));
-
-  if (!attempted) return;
-  StatusLed::notify(success ? StatusLed::Event::Published : StatusLed::Event::PublishFailed);
-  if (!success) {
-    Serial.println("MQTT measurement publish failed");
-    return;
+  StatusLed::setState(StatusLed::State::Running);
+  const auto now = uptimeMs();
+  if (now < publishRetry.at) return;
+  if (discovery) discovery = !announce();
+  bool ok = sendReadings();
+  const uint32_t mask = problems.load();
+  if (DIAGNOSTICS_ENABLED && (now >= nextDiagnostics || mask != reportedMask)) {
+    if (publishDiagnostics(mqtt, base)) {
+      reportedMask = mask;
+      nextDiagnostics = now + DIAGNOSTICS_INTERVAL_MS;
+    } else ok = false;
   }
-
-  Serial.printf("PUBLISHED: CO2=%.0f, TVOC=%.0f, Si_T=%.2f, Si_RH=%.1f, DHT_T=%.2f, DHT_RH=%.1f, BMP_T=%.2f, P=%.1f, PM1=%.0f, PM2.5=%.0f, PM10=%.0f\n",
-                data.co2, data.tvoc, data.tempSi, data.hum, data.dhtTemp, data.dhtHum, data.bmpTemp, data.pressure, data.pm1, data.pm25, data.pm10);
-
-  Serial.println("===== FILTER + PUBLISH END =====");
+  if (discovery || !ok) {
+    ++stats.publishErrors;
+    publishRetry.defer();
+    StatusLed::notify(StatusLed::Event::PublishFailed);
+  } else publishRetry.reset();
 }
