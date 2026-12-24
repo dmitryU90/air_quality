@@ -2,11 +2,7 @@
 #include "board_pins.h"
 #include <Arduino.h>
 #include <Wire.h>
-#if defined(ESP8266)
-#include <SoftwareSerial.h>
-#else
 #include <HardwareSerial.h>
-#endif
 #include "SparkFunCCS811.h"
 #include "SparkFun_Si7021_Breakout_Library.h"
 #include "Adafruit_BMP280.h"
@@ -22,11 +18,7 @@ Weather sensor;              // Si7021 lib calls it Weather
 Adafruit_BMP280 bmp;
 DHT dht(DHT_PIN, DHT_TYPE);
 
-#if defined(ESP8266)
-SoftwareSerial pmsSerial(PMS_RX_PIN, PMS_TX_PIN, false);
-#else
 HardwareSerial& pmsSerial = Serial1;
-#endif
 PMS pms(pmsSerial);
 PMS::DATA pmsData;
 } // namespace
@@ -59,11 +51,7 @@ void beginSensors() {
                   Adafruit_BMP280::STANDBY_MS_500);
 
   Serial.println("Init PMS...");
-#if defined(ESP8266)
-  pmsSerial.begin(9600);
-#else
   pmsSerial.begin(9600, SERIAL_8N1, PMS_RX_PIN, PMS_TX_PIN);
-#endif
   pms.passiveMode();
   pms.wakeUp();
 }

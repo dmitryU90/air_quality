@@ -41,3 +41,8 @@
 *.dwo
 
 secrets.h
+/.arduino/
+**/build/
+*.bin
+*.hex
+*.uf2

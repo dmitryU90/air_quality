@@ -33,11 +33,7 @@ void publishDiscoverySensor(
   payload += "\"device\":{";
   payload += "\"identifiers\":[\"" + deviceIdentifier() + "\"],";
   payload += "\"name\":\"" + String(HA_DEVICE_NAME) + "\",";
-#if defined(CONFIG_IDF_TARGET_ESP32C6)
   payload += "\"model\":\"ESP32-C6 Air Quality\",";
-#else
-  payload += "\"model\":\"ESP8266 Air Quality\",";
-#endif
   payload += "\"manufacturer\":\"DIY\"";
   payload += "}";
   payload += "}";

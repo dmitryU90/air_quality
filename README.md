@@ -1,21 +1,11 @@
 # 🌫 Air Quality Sensor
 
-DIY **ESP8266 / ESP32-C6 air quality monitoring station** with **MQTT** and automatic **Home Assistant discovery**.
+DIY **ESP32-C6 air quality monitoring station** with **MQTT** and automatic **Home Assistant discovery**.
 
-[![Platform](https://img.shields.io/badge/platform-ESP8266%20%2F%20ESP32C6-blue.svg)]()
+[![Platform](https://img.shields.io/badge/platform-ESP32C6-blue.svg)]()
 [![Framework](https://img.shields.io/badge/framework-Arduino-orange.svg)]()
 [![MQTT](https://img.shields.io/badge/MQTT-Home%20Assistant-green.svg)]()
 [![License](https://img.shields.io/badge/license-MIT-lightgrey.svg)]()
-
----
-
-# 📸 Device
-
-<p align="center">
-<img src="docs/device.jpg" width="500">
-</p>
-
-*(Add your device photo to `docs/device.jpg`)*
 
 ---
 
@@ -25,7 +15,7 @@ DIY **ESP8266 / ESP32-C6 air quality monitoring station** with **MQTT** and auto
 * 🏠 **Automatic Home Assistant discovery**
 * 🌡 Multi-sensor environmental monitoring
 * 🔬 Air quality monitoring (CO₂, VOC, PM particles)
-* ⚡ Shared firmware for ESP8266 and ESP32-C6
+* ⚡ ESP32-C6 N4 with hardware UART for PMS
 * 🔒 Credentials stored outside the repository
 
 ---
@@ -51,7 +41,7 @@ Controller --> MQTT
 MQTT --> HomeAssistant
 
 Sensors["CCS811<br>Si7021<br>DHT21<br>BMP280<br>PMSx003"]
-Controller["ESP8266 / ESP32-C6"]
+Controller["ESP32-C6"]
 MQTT["MQTT Broker"]
 HomeAssistant["Home Assistant"]
 ```
@@ -60,19 +50,19 @@ HomeAssistant["Home Assistant"]
 
 # 🔌 Hardware
 
-| Controller signal | NodeMCU 0.9 | ESP32-C6 N4 | Peripheral connection |
-| --- | --- | --- | --- |
-| SDA | GPIO2 | GPIO23 | CCS811, Si7021, BMP280 SDA |
-| SCL | GPIO14 | GPIO22 | CCS811, Si7021, BMP280 SCL |
-| UART RX | GPIO12 | GPIO20 | PMS TX |
-| UART TX | GPIO13 | GPIO21 | PMS RX |
-| DHT data | GPIO5 | GPIO3 | DHT21 DATA |
+| Controller signal | ESP32-C6 N4 | Peripheral connection |
+| --- | --- | --- |
+| SDA | GPIO23 | CCS811, Si7021, BMP280 SDA |
+| SCL | GPIO22 | CCS811, Si7021, BMP280 SCL |
+| UART RX | GPIO20 | PMS TX |
+| UART TX | GPIO21 | PMS RX |
+| DHT data | GPIO3 | DHT21 DATA |
 
 Use common ground and 3.3 V logic. Check each module's supply voltage separately.
-PMS uses 9600 baud, 8N1 over SoftwareSerial on ESP8266 and Serial1 on ESP32-C6.
+PMS uses 9600 baud, 8N1 over Serial1 on ESP32-C6.
 The C6 keeps UART0 for diagnostics via the CH343 USB-C port at 115200 baud.
 
-The C6 pinout is based on the dual USB-C board photo and awaits hardware testing.
+The dual USB-C C6 board was tested with all five sensors.
 The planned OLED shares SDA/SCL. GPIO6, GPIO7, GPIO0 and GPIO1 are reserved
 for Up, Down, OK and Back respectively. Display and button support is pending.
 
@@ -121,97 +111,109 @@ Steps:
 Settings → Devices & Services → MQTT
 ```
 
-2. Start the selected board
+2. Start the ESP32-C6
 
 3. Sensors appear automatically.
 
 ---
 
-# 🔐 Configuration
+## Build from a fresh clone
 
-Credentials are stored in:
-
-```
-secrets.h
-```
-
-This file is **excluded from Git**.
-
-Create it from the template:
-
-```
-secrets.example.h
-```
-
-Example:
-
-```cpp
-#pragma once
-
-#define WIFI_SSID "YOUR_WIFI"
-#define WIFI_PASS "YOUR_PASSWORD"
-
-#define MQTT_HOST "192.168.1.10"
-#define MQTT_PORT 1883
-
-#define MQTT_USER "mqtt_user"
-#define MQTT_PASS "mqtt_password"
-```
-
----
-
-# 📦 Installation
-
-### 1️⃣ Clone repository
-
-```
-git clone https://github.com/YOUR_USERNAME/esp8266-air-quality.git
-```
-
----
-
-### 2️⃣ Create credentials file
-
-```
-cp secrets.example.h secrets.h
-```
-
-Edit credentials.
-
----
-
-### 3️⃣ Install Arduino libraries
-
-Required libraries:
-
-* PubSubClient
-* SparkFun CCS811
-* SparkFun Si7021
-* Adafruit BMP280
-* PMS Library
-* DHT sensor library (Adafruit)
-* Adafruit Unified Sensor
-
-### Compile from the repository root
-
-Use Arduino CLI with ESP8266 core 2.7.4 or ESP32 core 4.0.0.
-These commands build the isolated Development profile without uploading.
+Install [Arduino CLI 1.6.1](https://github.com/arduino/arduino-cli/releases/tag/v1.6.1) on PATH.
+From the repository root in Windows PowerShell run one command.
 
 ```powershell
-arduino-cli compile -b esp8266:esp8266:nodemcu --build-property "compiler.cpp.extra_flags=-DAIR_QUALITY_TEST=1" sketch_air_quality
-arduino-cli compile -b esp32:esp32:esp32c6:FlashSize=4M,PartitionScheme=default,CDCOnBoot=default --build-property "compiler.cpp.extra_flags=-DAIR_QUALITY_TEST=1" sketch_air_quality
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 ```
 
-Development uses `0023E504_TEST` and the HA name `air_quality_test`.
-For Production omit the entire `--build-property` option and its value.
-The default build uses `0023E504` on both boards.
+On Linux or macOS use `pwsh -File ./scripts/build.ps1`. No IDE or manual library
+installation is needed. The first run needs Internet access and several GB of
+free space. The script creates a private CLI configuration, downloads packages
+and caches builds under git-ignored `.arduino/`. It clears inherited Arduino
+environment overrides for the child process and restores them afterwards.
+On Windows it temporarily maps the cache to a free drive letter with
+`subst.exe` so GCC can resolve long header paths. The mapping is released
+in a finally block. Run one build per checkout at a time.
+The [Arduino CLI profile](https://docs.arduino.cc/arduino-cli/sketch-project-file/)
+in [sketch.yaml](sketch_air_quality/sketch.yaml) selects the board and dependencies.
+
+Without local credentials the script stages a temporary sketch under `.arduino/`
+and gives it a copy of `secrets.example.h` named `secrets.h`.
+The checkout stays unchanged. With a configured local header the default build
+uses it. Force placeholders with `-Example`. Both cases compile only unless
+an upload is explicitly requested.
+
+```powershell
+./scripts/build.ps1 -Example -Verbose
+./scripts/build.ps1 -Development
+```
+
+### Hardware profile and dependencies
+
+* `esp32c6` selects ESP32C6 Dev Module N4, esp32:esp32 4.0.0,
+  160 MHz, 4 MB QIO at 80 MHz, default partition layout, CDC on boot disabled.
+  The profile records all 11 board options. WiFi, Networking, Wire and SPI
+  ship with this core at 4.0.0. Networking is pulled in by WiFi, SPI by BMP280.
+
+ESP32 core package.json declares LGPL-2.1-or-later. Bundled components retain their own notices.
+
+| Registry library | Pin | License evidence in package |
+| --- | --- | --- |
+| PubSubClient | 2.8.0 (metadata 2.8) | MIT, LICENSE.txt |
+| PMS Library | 1.1.0 | MIT, LICENSE |
+| SparkFun CCS811 Arduino Library | 2.0.1 | MIT for code, LICENSE.md |
+| SparkFun Si7021 Humidity and Temperature Sensor | 1.0.5 | MIT for code, LICENSE.md |
+| Adafruit BMP280 Library | 2.1.0 | BSD notice in Adafruit_BMP280.h |
+| DHT sensor library | 1.4.0 | MIT, license.txt |
+| Adafruit Unified Sensor | 1.1.4 | Apache 2.0, LICENSE.txt |
+
+BMP280 and DHT both depend on Adafruit Unified Sensor. All seven releases
+are indexed. No third-party source is bundled. If a release disappears,
+verify the original archive and checksum, retain its license notices and
+pin the reviewed local copy using a profile library directory.
+
+### Local provisioning and upload
+
+Only if the local file is absent, copy `sketch_air_quality/secrets.example.h`
+to `sketch_air_quality/secrets.h` and replace the six placeholders privately.
+Do not publish firmware or cache directories. Firmware can contain credentials.
+The workflow builds ESP32-C6 with `-Example` on push and pull requests
+and does not publish artifacts.
+
+The following commands **flash hardware**. Choose the actual port.
+Use the CH343 connector on the dual USB-C board.
+
+```powershell
+./scripts/upload.ps1 -Port COM7 -Development
+```
+
+Development uses `0023E504_TEST` and `air_quality_test`. Omit `-Development`
+only for the existing Production identity `0023E504`. The example switch
+controls credentials independently of the MQTT identity.
+
+### Troubleshooting
+
+* A missing `bits/c++allocator.h` or `bits/c++config.h` on Windows can mean a
+  path exceeded MAX_PATH. Use the wrapper with a free drive letter and a
+  local checkout. The generated CLI config uses that drive only during a build.
+* For a version error check `arduino-cli version` and PATH. For download failures
+  check Internet access to Arduino, Espressif and GitHub, free space and retry.
+  Use a short checkout path on Windows if tool extraction fails.
+* For unexpected dependencies run with `-Example -Verbose` and inspect the
+  library paths under `.arduino/data/internal`. To retest from scratch rename
+  the ignored `.arduino` directory while no build is running.
+* SparkFun Si7021 1.0.3 declares `bool Weather::begin()` but can reach the end
+  without returning a value. This is undefined behavior even when the caller
+  ignores the result. Version 1.0.5 explicitly returns a result. Keep this pin.
+* For serial connection errors close Serial Monitor and check the CH343 port.
+  A build with placeholders cannot connect to your network.
 
 ### Home Assistant cutover
 
 1. Test the new board in Development while the existing station stays online.
 2. Verify all 11 measurements and availability. Back up Home Assistant.
 3. Power down the old board before connecting its replacement in Production.
-   Both Production builds share the MQTT client ID and device identifier `air_quality_0023E504`.
+   All Production devices share the MQTT client ID and device identifier `air_quality_0023E504`.
 4. Keep the existing HA device. Check all 11 entity IDs and history after the first publish.
    For rollback power down the replacement before restarting the old board.
 
@@ -239,8 +241,9 @@ PMS: PM1=23, PM2.5=30, PM10=30
 
 ```
 sketch_air_quality/
+  sketch.yaml                pinned ESP32-C6 profile
   sketch_air_quality.ino     setup and loop
-  config.h, board_pins.h     profiles, timing and GPIO
+  config.h, board_pins.h     identity, timing and GPIO
   device_identity.*          MQTT and HA identity
   sensor_data.h, sensors.*   readings and sensor drivers
   filtering.*                median filtering
