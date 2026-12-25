@@ -1,15 +1,15 @@
 #include "status_led.h"
 #include "config.h"
-#include "sensor_data.h"
+#include "health_monitor.h"
 #include <Arduino.h>
 #include <atomic>
 
 namespace StatusLed {
 namespace {
-// One producer (Arduino loop), one consumer (LED task). Only the task writes RGB.
+// Both tasks report events. Only the renderer writes RGB.
 std::atomic<State> state{State::Boot};
 std::atomic<Event> pending{Event::None};
-std::atomic<uint32_t> faults{0};
+
 
 constexpr uint32_t rgb(uint8_t r, uint8_t g, uint8_t b) {
   return (uint32_t(r) << 16) | (uint32_t(g) << 8) | b;
@@ -59,7 +59,7 @@ void render(void*) {
   for (;;) {
     const uint32_t now = millis();
     const State next = state.load();
-    const uint32_t errors = faults.load();
+    const uint32_t errors = problems.load() & 0x3e;
     if (mode != next || mask != errors) {
       mode = next;
       mask = errors;
@@ -108,7 +108,10 @@ void begin() {
 }
 
 void setState(State value) { state.store(value); }
-void notify(Event value) { pending.store(value); }
+void notify(Event value) {
+  Event current = pending.load();
+  while (current < value && !pending.compare_exchange_weak(current, value)) {}
+}
 
 void heartbeat() {
   static uint32_t last = 0;
@@ -120,17 +123,5 @@ void heartbeat() {
   }
 }
 
-void checkSensors(const SensorData& sample) {
-  // CCS811 may have no data on the immediate first sample.
-  static bool missedCcs = false;
-  const bool missing = isnan(sample.co2) || isnan(sample.tvoc);
-  uint32_t mask = 0;
-  if (missing && missedCcs) mask |= 1U << 1;
-  missedCcs = missing;
-  if (isnan(sample.tempSi) || isnan(sample.hum)) mask |= 1U << 2;
-  if (isnan(sample.bmpTemp) || isnan(sample.pressure)) mask |= 1U << 3;
-  if (isnan(sample.dhtTemp) || isnan(sample.dhtHum)) mask |= 1U << 4;
-  if (isnan(sample.pm25)) mask |= 1U << 5;
-  faults.store(mask);
-}
+
 } // namespace StatusLed

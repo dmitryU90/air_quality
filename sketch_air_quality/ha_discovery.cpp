@@ -1,9 +1,10 @@
 #include "ha_discovery.h"
 #include "config.h"
+#include "watchdog.h"
 #include "device_identity.h"
 
 namespace {
-void publishDiscoverySensor(
+bool publishDiscoverySensor(
   PubSubClient& mqtt,
   const String& availTopic,
   const String& sensorKey,
@@ -17,7 +18,10 @@ void publishDiscoverySensor(
   String uniq = deviceIdentifier() + "_" + sensorKey;
   String configTopic = String(HA_DISCOVERY_PREFIX) + "/sensor/" + uniq + "/config";
 
-  String payload = "{";
+  String payload;
+  if (!payload.reserve(768)) return false;
+  payload = "{";
+  payload += "\"expire_after\":" + String(SENSOR_EXPIRE_AFTER_SEC) + ",";
   payload += "\"name\":\"" + name + "\",";
   payload += "\"unique_id\":\"" + uniq + "\",";
   payload += "\"state_topic\":\"" + stateTopic + "\",";
@@ -39,29 +43,33 @@ void publishDiscoverySensor(
   payload += "}";
 
   bool ok = mqtt.publish(configTopic.c_str(), payload.c_str(), true);
+  feedWatchdog();
   Serial.print("DISCOVERY ");
   Serial.print(sensorKey);
   Serial.print(" bytes=");
   Serial.print(payload.length());
   Serial.print(" ok=");
   Serial.println(ok ? "true" : "false");
+  return ok;
 }
 } // namespace
 
-void publishAllDiscovery(PubSubClient& mqtt, const String& baseTopic, const String& availTopic) {
-  publishDiscoverySensor(mqtt, availTopic, "co2", "CO2", baseTopic + "/co2", "ppm", "carbon_dioxide", "measurement", "mdi:molecule-co2");
-  publishDiscoverySensor(mqtt, availTopic, "tvoc", "TVOC", baseTopic + "/tvoc", "ppb", "volatile_organic_compounds_parts", "measurement", "mdi:air-filter");
+bool publishAllDiscovery(PubSubClient& mqtt, const String& baseTopic, const String& availTopic) {
+  bool allOk = true;
+  allOk &= publishDiscoverySensor(mqtt, availTopic, "co2", "CO2", baseTopic + "/co2", "ppm", "carbon_dioxide", "measurement", "mdi:molecule-co2");
+  allOk &= publishDiscoverySensor(mqtt, availTopic, "tvoc", "TVOC", baseTopic + "/tvoc", "ppb", "volatile_organic_compounds_parts", "measurement", "mdi:air-filter");
 
-  publishDiscoverySensor(mqtt, availTopic, "temp", "Temperature (Si7021)", baseTopic + "/temperature", "°C", "temperature", "measurement", "");
-  publishDiscoverySensor(mqtt, availTopic, "hum", "Humidity (Si7021)", baseTopic + "/humidity", "%", "humidity", "measurement", "");
+  allOk &= publishDiscoverySensor(mqtt, availTopic, "temp", "Temperature (Si7021)", baseTopic + "/temperature", "°C", "temperature", "measurement", "");
+  allOk &= publishDiscoverySensor(mqtt, availTopic, "hum", "Humidity (Si7021)", baseTopic + "/humidity", "%", "humidity", "measurement", "");
 
-  publishDiscoverySensor(mqtt, availTopic, "dht_temp", "Temperature (DHT21)", baseTopic + "/dht_temperature", "°C", "temperature", "measurement", "");
-  publishDiscoverySensor(mqtt, availTopic, "dht_hum", "Humidity (DHT21)", baseTopic + "/dht_humidity", "%", "humidity", "measurement", "");
+  allOk &= publishDiscoverySensor(mqtt, availTopic, "dht_temp", "Temperature (DHT21)", baseTopic + "/dht_temperature", "°C", "temperature", "measurement", "");
+  allOk &= publishDiscoverySensor(mqtt, availTopic, "dht_hum", "Humidity (DHT21)", baseTopic + "/dht_humidity", "%", "humidity", "measurement", "");
 
-  publishDiscoverySensor(mqtt, availTopic, "bmp_temp", "Temperature (BMP280)", baseTopic + "/bmp_temperature", "°C", "temperature", "measurement", "");
-  publishDiscoverySensor(mqtt, availTopic, "pressure", "Pressure", baseTopic + "/pressure", "hPa", "pressure", "measurement", "mdi:gauge");
+  allOk &= publishDiscoverySensor(mqtt, availTopic, "bmp_temp", "Temperature (BMP280)", baseTopic + "/bmp_temperature", "°C", "temperature", "measurement", "");
+  allOk &= publishDiscoverySensor(mqtt, availTopic, "pressure", "Pressure", baseTopic + "/pressure", "hPa", "pressure", "measurement", "mdi:gauge");
 
-  publishDiscoverySensor(mqtt, availTopic, "pm1", "PM1.0", baseTopic + "/pm1_0", "µg/m³", "pm1", "measurement", "mdi:blur");
-  publishDiscoverySensor(mqtt, availTopic, "pm25", "PM2.5", baseTopic + "/pm2_5", "µg/m³", "pm25", "measurement", "mdi:blur");
-  publishDiscoverySensor(mqtt, availTopic, "pm10", "PM10", baseTopic + "/pm10", "µg/m³", "pm10", "measurement", "mdi:blur");
+  allOk &= publishDiscoverySensor(mqtt, availTopic, "pm1", "PM1.0", baseTopic + "/pm1_0", "µg/m³", "pm1", "measurement", "mdi:blur");
+  allOk &= publishDiscoverySensor(mqtt, availTopic, "pm25", "PM2.5", baseTopic + "/pm2_5", "µg/m³", "pm25", "measurement", "mdi:blur");
+  allOk &= publishDiscoverySensor(mqtt, availTopic, "pm10", "PM10", baseTopic + "/pm10", "µg/m³", "pm10", "measurement", "mdi:blur");
+  return allOk;
 }

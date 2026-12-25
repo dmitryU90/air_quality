@@ -84,8 +84,8 @@ Brightness levels range from 0 to 255. The onboard power LED is separate.
 | Cyan, 200 ms | Sampling started |
 | Two green flashes | All attempted measurement writes succeeded locally (MQTT QoS 0, no broker acknowledgement) |
 | Orange bursts | Missing sensor readings, see codes below |
-| Red, fast for 2 s | At least one measurement write failed |
-| Solid red | Startup halted on CCS811 or BMP280 initialization failure |
+| Red, fast for 2 s | MQTT publish or discovery setup failed |
+| Solid red | Could not allocate the network task or queue |
 
 Slow means 1 Hz and fast means 4 Hz. Brief startup stages can pass too
 quickly to see. A separate FreeRTOS task drives the LED every 20 ms, even
@@ -94,7 +94,7 @@ Connection states override measurement signals. Orange codes suppress
 normal activity until valid readings return.
 
 Count orange flashes between five-second pauses. Multiple codes rotate.
-1 = CCS811 (two consecutive missing readings), 2 = Si7021, 3 = BMP280,
+1 = CCS811 (failed initialization or two missed readings), 2 = Si7021, 3 = BMP280,
 4 = DHT21, 5 = PMS. These codes reflect missing samples. They cannot detect
 a sensor returning plausible but incorrect values.
 
@@ -127,6 +127,52 @@ Device availability:
 ```
 air_quality/<device_id>/availability
 ```
+
+### Health and recovery
+
+The Arduino loop owns all sensors. It closes the previous five-minute window
+before sampling on a shared deadline. The first CCS811 reading waits one
+minute for drive mode 3. If DATA_READY is late, the loop checks it every
+500 ms for up to 10 seconds. During the first 20 minutes after initialization,
+an initial eCO2/TVOC pair of 0/0 is skipped without incrementing the failure
+counter. This avoids repeatedly resetting the sensor during the
+[CCS811 conditioning interval](https://www.mouser.com/datasheet/2/588/CCS811_DS000459_7-00-1594304.pdf#page=12).
+The first valid reading ends this grace period immediately. TVOC alone can
+be zero. I2C failures, device error flags and short reads still count.
+If zeros persist past the deadline, normal fault handling resumes.
+PMS skips the first 30 seconds after wake-up
+and reads frames in chunks with a one-second deadline on subsequent samples.
+Invalid readings are omitted. An initialization failure or three
+consecutive read failures take an individual sensor offline. Reinitialization
+backs off from one to five minutes. Two or more missing I2C addresses
+trigger a bus check and controller restart. The bus problem flag is heuristic.
+
+A separate task owns Wi-Fi and PubSubClient. Connection retries back off
+from 5 to 60 seconds. The one-slot queue keeps the newest filtered window.
+Each channel caches its last valid reading in RAM. Failed writes retry until
+superseded or older than six minutes from the last contributing sample.
+Reconnection and an online message on `homeassistant/status` trigger discovery
+and replay of fresh values. There is no history backfill or persistence across
+resets. Home Assistant expires each entity 900 seconds after its last message.
+
+The non-retained `air_quality/<device_id>/diagnostics` JSON is sent at connection,
+on HA startup, when fault flags change and every five minutes. Discovery adds
+ten sensors and six problem indicators to the existing device.
+
+| JSON fields | Meaning |
+| --- | --- |
+| uptime, rssi | Hours since boot and Wi-Fi signal in dBm |
+| heap_free, heap_min, heap_largest | Current free, minimum free and largest allocatable block in KiB |
+| reset_reason, firmware | Reset cause and firmware version |
+| wifi_reconnects, mqtt_reconnects, publish_errors | Reconnects and failed publication batches since boot |
+| ccs811_problem, si7021_problem, bmp280_problem, dht21_problem, pms_problem, i2c_problem | ON for fault, OFF for normal |
+
+The JSON also includes `diagnostic_boot`. The 30-second task watchdog monitors
+the main loop and network task. Three consecutive early watchdog or panic
+resets with retained RTC state suspend sensor startup. Networking remains
+active for diagnosis. Check Serial and wiring, then power cycle to resume.
+Five minutes of operation clear the crash counter. This mode cannot prevent
+a reset loop caused by a failure in the network task itself.
 
 ---
 
@@ -238,6 +284,11 @@ controls credentials independently of the MQTT identity.
   ignores the result. Version 1.0.5 explicitly returns a result. Keep this pin.
 * For serial connection errors close Serial Monitor and check the CH343 port.
   A build with placeholders cannot connect to your network.
+* Diagnostics appear before the first five-minute measurement window closes.
+  At 115200 baud look for `Sample:` each minute and `MQTT measurements sent:`
+  after five minutes. A missing value prints as `nan` and is omitted from MQTT.
+  One orange flash every 5.2 seconds is CCS811. MQTT reconnect flashes at 4 Hz.
+  Check `CCS811 STATUS`, `ERROR_ID` or `DATA_READY timeout` before changing wiring.
 
 ### Home Assistant cutover
 
@@ -254,17 +305,19 @@ Sampling starts immediately and repeats every 60 seconds.
 Filtered data is published every 300 seconds (five samples per window).
 
 ---
-# 📟 Example Serial Output
+## Reliability checks on a development device
 
-```
-WiFi connected, IP: 192.168.88.27
-MQTT connecting as air_quality_0023E504
-
-CCS811: CO2=430 ppm, TVOC=5 ppb
-Si7021: T=23.4 C, RH=32.7 %
-BMP280: T=23.2 C, P=1002.6 hPa
-PMS: PM1=23, PM2.5=30, PM10=30
-```
+1. Build with `-Development`. Monitor Serial at 115200 and the test MQTT namespace.
+2. Start without Wi-Fi. After two windows restore Wi-Fi and verify recent data,
+   reconnect counts, uptime and continued five-minute loop stack reports.
+3. Stop the broker for 15 minutes. Restore it and restart Home Assistant separately.
+   Check discovery, online status and absence of a backlog burst.
+4. With power off disconnect one sensor and boot. Check its fault code,
+   other channels and expiration. Use a controlled sensor simulator to test
+   recovery without cycling power. Check that invalid values stay out of HA.
+5. Record heap, largest block, task stack low-water marks and reset reasons
+   over 24 hours, 72 hours and seven days. Validate watchdog fault injection
+   separately on a bench build.
 
 ---
 
@@ -277,6 +330,11 @@ sketch_air_quality/
   config.h, board_pins.h     identity, timing and GPIO
   device_identity.*          MQTT and HA identity
   sensor_data.h, sensors.*   readings and sensor drivers
+  sensor_validation.h        input bounds
+  timing.h, health_monitor.* deadlines, retry policy and health
+  network_task.*             network ownership and one-slot queue
+  diagnostics.*              diagnostic discovery and telemetry
+  watchdog.*                 task watchdog and crash streak
   status_led.*               onboard RGB patterns and sensor fault codes
   filtering.*                median filtering
   connectivity.*             Wi-Fi

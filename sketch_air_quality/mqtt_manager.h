@@ -1,7 +1,5 @@
 #pragma once
-
-#include "sensor_data.h"
-
+#include "network_task.h"
 void beginMqtt();
-void maintainMqtt();
-void publishFilteredData(const SensorData& data);
+void maintainMqtt(bool wifi);
+void cacheMeasurement(const Measurement& data);
