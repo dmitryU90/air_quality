@@ -1,0 +1,22 @@
+name: Firmware
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check timing and sensor boundaries
+        run: g++ -std=c++17 -fsyntax-only tests/reliability.cpp
+      - uses: arduino/setup-arduino-cli@v2
+        with:
+          version: '1.6.1'
+      - name: Compile with placeholders
+        shell: pwsh
+        run: ./scripts/build.ps1 -Example
+      - name: Compile Development with placeholders
+        shell: pwsh
+        run: ./scripts/build.ps1 -Example -Development

@@ -1,0 +1,14 @@
+profiles:
+  esp32c6:
+    fqbn: esp32:esp32:esp32c6:UploadSpeed=921600,CDCOnBoot=default,CPUFreq=160,FlashFreq=80,FlashMode=qio,FlashSize=4M,PartitionScheme=default,DebugLevel=none,EraseFlash=none,JTAGAdapter=default,ZigbeeMode=default
+    platforms:
+      - platform: esp32:esp32 (4.0.0)
+        platform_index_url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+    libraries:
+      - PubSubClient (2.8.0)
+      - PMS Library (1.1.0)
+      - SparkFun CCS811 Arduino Library (2.0.1)
+      - SparkFun Si7021 Humidity and Temperature Sensor (1.0.5)
+      - Adafruit BMP280 Library (2.1.0)
+      - DHT sensor library (1.4.0)
+      - Adafruit Unified Sensor (1.1.4)
