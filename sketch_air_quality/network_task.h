@@ -7,3 +7,10 @@ struct Measurement {
 };
 void beginNetwork();
 void enqueueMeasurement(const SensorData& values);
+struct NetworkSnapshot {
+  NetworkStats counters{};
+  bool wifi = false, mqtt = false;
+  int rssi = 0;
+  char ip[16] = {};
+};
+bool takeNetworkSnapshot(NetworkSnapshot& snapshot);

@@ -7,7 +7,17 @@ Keep the esp32c6 profile in sketch_air_quality/sketch.yaml pinned to the tested 
 Use the exact registry version, including PubSubClient 2.8.0. Never substitute
 Si7021 1.0.3 (missing return from Weather::begin). Avoid global installs.
 
-The .ino schedules measurements and publication. sensors.cpp owns I2C, DHT and PMS.
+The .ino schedules measurements and publication. sensors.cpp owns sensor drivers
+and decides when to restart Wire through i2c_bus.cpp. Keep panel.cpp in the
+main loop. Its U8g2 transport must preserve Wire pins, clock and timeout.
+Verify six OLED pages, four active-low keys, dimming and wake-only first press.
+Check that holding # for two seconds opens diagnostics without toggling
+LIVE/FILTERED. Keep diagnostics read-only and reuse cached I2C probes.
+Hold * for settings. Keep NVS writes limited to confirmed changes and use
+separate Production and Development namespaces. Check cancel, reset, sleep
+and persistence on hardware. Only the LED renderer writes the RGB GPIO.
+Panel::record consumes completed samples and the same filtered windows as MQTT.
+Keep network snapshots in a separate overwrite queue from measurement traffic.
 board_pins.h maps GPIO. sensor_data.h carries readings to filtering.cpp.
 Only network_task.cpp's task may use Wi-Fi and PubSubClient. Pass complete
 filtered windows through enqueueMeasurement. Only the main loop touches

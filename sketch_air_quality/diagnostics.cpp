@@ -18,6 +18,8 @@ constexpr Metric metrics[] = {
   {"pms_problem","PMS Problem",nullptr}, {"i2c_problem","I2C Bus Problem",nullptr}
 };
 
+}
+
 const char* resetName() {
   switch (esp_reset_reason()) {
     case ESP_RST_POWERON: return "power_on";
@@ -30,7 +32,6 @@ const char* resetName() {
     case ESP_RST_EXT: return "external";
     default: return "other";
   }
-}
 }
 
 bool publishDiagnosticDiscovery(PubSubClient& mqtt, const String& base, const String& availability) {

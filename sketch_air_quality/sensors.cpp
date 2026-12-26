@@ -3,6 +3,7 @@
 #include "health_monitor.h"
 #include "sensor_validation.h"
 #include <Wire.h>
+#include "i2c_bus.h"
 #include <HardwareSerial.h>
 #include "SparkFunCCS811.h"
 #include "SparkFun_Si7021_Breakout_Library.h"
@@ -12,6 +13,7 @@
 
 namespace {
 constexpr uint8_t addresses[] = {0x5A, 0x40, 0x76};
+bool detected[BMP + 1] = {};
 CCS811 gas(addresses[CCS]);
 Weather climate;
 Adafruit_BMP280 bmp;
@@ -19,7 +21,7 @@ DHT dht(DHT_PIN, DHT21);
 PMS pms(Serial1);
 PMS::DATA frame;
 SensorData current;
-bool busReady = false, busFault = false, pending = false, waiting = false;
+bool busFault = false, pending = false, waiting = false;
 uint64_t nextBusCheck = 0, deadline = 0, gasReadyAt = 0;
 uint64_t pmsReadyAt = 0, gasDeadline = 0, gasNextPoll = 0;
 bool gasPending = false;
@@ -29,18 +31,13 @@ bool gasAwaitingFirst = false;
 bool readGasBytes(uint8_t reg, uint8_t* bytes, size_t count);
 
 bool probe(unsigned id) {
-  if (!busReady) return false;
+  if (!I2cBus::ready()) return false;
   if (id == CCS) {
     uint8_t chip;
     return readGasBytes(CSS811_HW_ID, &chip, 1) && chip == 0x81;
   }
   Wire.beginTransmission(addresses[id]);
   return Wire.endTransmission() == 0;
-}
-
-void initBus() {
-  busReady = Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
-  if (busReady) Wire.setTimeOut(I2C_TIMEOUT_MS);
 }
 
 // SparkFun 2.0.1 multiReadRegister can report success on a short read.
@@ -148,17 +145,20 @@ void initSensor(unsigned id) {
 
 void checkBus() {
   unsigned missing = 0;
-  for (unsigned i = CCS; i <= BMP; ++i) if (!probe(i)) ++missing;
+  for (unsigned i = CCS; i <= BMP; ++i) {
+    detected[i] = probe(i);
+    if (!detected[i]) ++missing;
+  }
   const bool wasFault = busFault;
-  busFault = !busReady || missing >= 2;
+  busFault = !I2cBus::ready() || missing >= 2;
   nextBusCheck = uptimeMs() + SENSOR_RETRY_MIN_MS;
   if (!busFault || (wasFault && missing < 3)) return;
   // Restart the shared controller only on a bus-wide failure.
-  if (busReady) Wire.end();
-  initBus();
+  I2cBus::restart();
   missing = 0;
   for (unsigned i = CCS; i <= BMP; ++i) {
-    if (!probe(i)) {
+    detected[i] = probe(i);
+    if (!detected[i]) {
       ++missing;
       continue;
     }
@@ -168,8 +168,13 @@ void checkBus() {
 }
 } // namespace
 
+BusDevice busDevice(unsigned id) {
+  if (id > BMP) return {};
+  return {addresses[id], detected[id]};
+}
+
 void beginSensors() {
-  initBus();
+  I2cBus::restart();
   for (unsigned i = 0; i < SENSOR_COUNT; ++i) initSensor(i);
   checkBus();
   updateProblems(busFault);

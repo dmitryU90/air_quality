@@ -13,7 +13,7 @@ constexpr int PMS_RX_PIN = 20;
 constexpr int PMS_TX_PIN = 21;
 constexpr int DHT_PIN = 3;
 
-// Reserved only. No button handling yet.
+// OLED module K1..K4, in order.
 constexpr int BUTTON_UP_PIN = 6;
 constexpr int BUTTON_DOWN_PIN = 7;
 constexpr int BUTTON_OK_PIN = 0;
