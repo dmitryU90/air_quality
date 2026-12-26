@@ -28,8 +28,6 @@ constexpr uint8_t LED_BRIGHTNESS_NORMAL = 12;
 constexpr uint8_t LED_BRIGHTNESS_STARTUP = 25;
 constexpr uint8_t LED_BRIGHTNESS_WARNING = 38;
 constexpr uint8_t LED_BRIGHTNESS_ERROR = 64;
-constexpr uint32_t LED_HEARTBEAT_INTERVAL_MS = 10000;
-constexpr uint32_t LED_HEARTBEAT_DURATION_MS = 100;
 
 constexpr uint32_t RETRY_MIN_MS = 5000;
 constexpr uint32_t RETRY_MAX_MS = 60000;
@@ -48,4 +46,7 @@ constexpr bool DIAGNOSTICS_ENABLED = true;
 constexpr uint32_t DIAGNOSTICS_INTERVAL_MS = 300000;
 constexpr bool WATCHDOG_ENABLED = true;
 constexpr uint32_t WATCHDOG_TIMEOUT_SEC = 30;
-constexpr char FIRMWARE_VERSION[] = "2.0.0";
+constexpr char FIRMWARE_VERSION[] = "2.4.0";
+constexpr bool PANEL_ENABLED = true;
+constexpr bool OLED_USE_SSD1306 = false; // Default test driver: SH1106
+constexpr uint32_t OLED_CHECK_MS = 60000;

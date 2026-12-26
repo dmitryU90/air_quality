@@ -63,8 +63,111 @@ PMS uses 9600 baud, 8N1 over Serial1 on ESP32-C6.
 The C6 keeps UART0 for diagnostics via the CH343 USB-C port at 115200 baud.
 
 The dual USB-C C6 board was tested with all five sensors.
-The planned OLED shares SDA/SCL. GPIO6, GPIO7, GPIO0 and GPIO1 are reserved
-for Up, Down, OK and Back respectively. Display and button support is pending.
+
+### Optional OLED and four-key interface (5.4)
+
+With power off, connect the 1.3-inch 128×64 I²C module by the printed
+labels. Leave JUMP unchanged. The eight pins in header order are
+
+| Module | ESP32-C6 | Function |
+|---|---|---|
+| GND | GND | Common ground |
+| VCC | 3V3 | Keep logic at 3.3 V |
+| SCL | GPIO22 | Shared sensor clock |
+| SDA | GPIO23 | Shared sensor data |
+| K4 | GPIO1 | * Back |
+| K3 | GPIO0 | # OK |
+| K2 | GPIO7 | Down |
+| K1 | GPIO6 | Up |
+
+The installed panel worked with SH1106 at 0x3C in the 5.1 hardware test.
+The first responder at 0x3C or 0x3D is assumed to be the display. An ACK
+cannot identify the controller. For SSD1306 set `OLED_USE_SSD1306 = true`.
+
+| Page | Contents |
+|---|---|
+| Overview | DHT21 temperature, Si7021 humidity, eCO2 and PM2.5 |
+| Gas | eCO2 (ppm), TVOC (ppb) and current CCS811 state |
+| Particles | PM1.0, PM2.5 and PM10 in micrograms per cubic metre |
+| Climate | DHT21 and Si7021 temperatures and humidity, BMP280 temperature |
+| Pressure | hPa, mmHg and BMP280 temperature |
+| Network | Wi-Fi, RSSI, IPv4 address and MQTT connection |
+
+K1/K2 cycle backwards/forwards. A short K3 (#) toggles LIVE and FILTERED on release across
+pages. A short K4 (*) returns to Overview on release and keeps the selected mode. The bars show
+Wi-Fi strength, a filled square means MQTT is connected and ! indicates a
+sensor or bus fault. Network and health always reflect current status.
+
+LIVE shows the latest valid minute samples. FILTERED uses the five-minute
+windows queued for MQTT, regardless of delivery. Each mode retains valid
+channels independently. Missing values show -- until available, and again
+15 minutes after the last successful reading. Display rounding may differ
+from HA. No filtered values are available before the first window closes.
+
+By default contrast starts at 35%, drops to 5% after 30 seconds of inactivity and the
+display sleeps at 60 seconds. The first press only wakes it. Measurements
+and network activity continue in sleep without turning the display on.
+Check Serial at 115200 for the driver, address and debounced key events.
+Verify navigation, sleep, wake and normal five-minute MQTT updates together.
+The OLED is checked every minute and reinitialized after a shared bus
+restart. Its absence alone never triggers a bus reset. Diagnostic boot
+skips the panel. Set `PANEL_ENABLED = false` to disable keys and display.
+
+### On-device diagnostics
+
+Hold # for two seconds on any awake measurement or network page. Use
+the arrows to select a section and tap # to open it. Inside Sensors the
+arrows cycle through the five sensors. In other detail views the arrows
+switch sections. Tap # in a detail view to return to the list. Press *
+anywhere in diagnostics to restore the previous page and LIVE/FILTERED mode.
+Normal dim and sleep timers apply. A wake press is consumed even when held.
+
+| Section | What to check |
+|---|---|
+| Sensors | Match LED flashes to 1 CCS811, 2 Si7021, 3 BMP280, 4 DHT21 or 5 PMS. Check current state, total errors, time since last successful reading and active error or recovery count. |
+| System | Uptime, free and minimum free heap in KiB, and reset reason. Durations use days and HH:MM:SS. |
+| Network | RSSI in dBm, Wi-Fi and MQTT reconnect counts and MQTT publish errors. |
+| Firmware | Firmware version, device ID, ESP32 Arduino Core version and build mode. |
+| I2C | Bus fault flag, last sensor probe results and active OLED address. A single missing sensor can appear while the bus remains OK. |
+
+Counters cover the current boot. A ! marks an active diagnostic flag.
+Sensor probe results come from the regular minute check. Opening I2C
+does not scan the bus. The OLED cannot report its own disconnection
+while offline. Network counters are sampled by the network task every
+two seconds. This menu is read-only and does not change HA discovery.
+
+### Local settings
+
+Hold * for two seconds on any awake regular page. Use the arrows to select
+an option, # to edit, arrows to change it and # to apply and save.
+Press * to discard the edit or leave the list. A sleeping display consumes
+the entire first press. Holding # on a regular page still opens diagnostics.
+
+| Setting | Choices | Default |
+|---|---|---|
+| Contrast | 15, 25, 35, 50, 75, 100% | 35% |
+| Dim level | 1, 3, 5, 10% | 5% |
+| Dim after | 10, 15, 30, 60 seconds | 30 |
+| Sleep after | 30, 60, 90, 120, 240 seconds | 60 |
+| Rotation | 0 or 180 degrees, display only | 0 |
+| Auto scroll | Off or every 5, 10, 15, 30 seconds | Off |
+| Start mode | LIVE or FILTERED | LIVE |
+| RGB mode | All, Alerts, Off | All |
+| RGB level | 25, 50, 75, 100% of configured pattern brightness | 100% |
+| Reset UI | Select Yes and confirm with # to restore these defaults | No |
+
+Dim time must precede sleep time. Invalid choices are skipped. Increase
+sleep time first to enable a longer dim delay. Auto scroll advances regular
+pages only and never extends the sleep deadline. Start mode also applies
+immediately. A short # changes the current session without writing flash.
+Alerts keeps sensor faults, connection failures, failed publications and
+halted status visible. Off suppresses all RGB signals, including faults.
+
+Arduino Preferences stores one versioned record in NVS under `aq-ui`
+(Production) or `aq-ui-test` (Development). Only confirmed changes write.
+Missing or invalid records use defaults. If a save fails, the previous
+settings remain active. Reset UI affects only the current build's UI record.
+Verify persistence after a power cycle, then check cancel and reset.
 
 ---
 ## Built-in RGB status LED
@@ -80,7 +183,6 @@ Brightness levels range from 0 to 255. The onboard power LED is separate.
 | Purple, slow | Sensor initialization |
 | Blue, slow / fast | First Wi-Fi connection / reconnect |
 | Yellow, slow / fast | MQTT connection / failed attempt or reconnect |
-| Green, 100 ms every 10 s | Main loop heartbeat |
 | Cyan, 200 ms | Sampling started |
 | Two green flashes | All attempted measurement writes succeeded locally (MQTT QoS 0, no broker acknowledgement) |
 | Orange bursts | Missing sensor readings, see codes below |
@@ -89,7 +191,8 @@ Brightness levels range from 0 to 255. The onboard power LED is separate.
 
 Slow means 1 Hz and fast means 4 Hz. Brief startup stages can pass too
 quickly to see. A separate FreeRTOS task drives the LED every 20 ms, even
-when connection calls block. Only the main loop requests heartbeats.
+when connection calls block. During normal operation the LED stays off
+between sampling and publication signals.
 Connection states override measurement signals. Orange codes suppress
 normal activity until valid readings return.
 
@@ -243,8 +346,9 @@ ESP32 core package.json declares LGPL-2.1-or-later. Bundled components retain th
 | Adafruit BMP280 Library | 2.1.0 | BSD notice in Adafruit_BMP280.h |
 | DHT sensor library | 1.4.0 | MIT, license.txt |
 | Adafruit Unified Sensor | 1.1.4 | Apache 2.0, LICENSE.txt |
+| U8g2 | 2.36.19 | BSD-2-Clause, LICENSE (see individual font licenses) |
 
-BMP280 and DHT both depend on Adafruit Unified Sensor. All seven releases
+BMP280 and DHT both depend on Adafruit Unified Sensor. All eight releases
 are indexed. No third-party source is bundled. If a release disappears,
 verify the original archive and checksum, retain its license notices and
 pin the reviewed local copy using a profile library directory.
@@ -330,6 +434,10 @@ sketch_air_quality/
   config.h, board_pins.h     identity, timing and GPIO
   device_identity.*          MQTT and HA identity
   sensor_data.h, sensors.*   readings and sensor drivers
+  i2c_bus.*                  shared Wire lifecycle
+  panel.*, panel_state.h     OLED pages, reading caches and idle timers
+  panel_settings.*           validated UI options and NVS storage
+  button.h                   debounced key events
   sensor_validation.h        input bounds
   timing.h, health_monitor.* deadlines, retry policy and health
   network_task.*             network ownership and one-slot queue
@@ -349,7 +457,6 @@ sketch_air_quality/
 * Web configuration interface
 * Deep sleep power mode
 * Sensor calibration
-* OLED and four-button navigation
 
 ---
 

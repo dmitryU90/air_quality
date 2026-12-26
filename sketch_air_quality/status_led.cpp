@@ -9,6 +9,7 @@ namespace {
 // Both tasks report events. Only the renderer writes RGB.
 std::atomic<State> state{State::Boot};
 std::atomic<Event> pending{Event::None};
+std::atomic<uint32_t> options{100};
 
 
 constexpr uint32_t rgb(uint8_t r, uint8_t g, uint8_t b) {
@@ -84,11 +85,19 @@ void render(void*) {
       color = age < 100 || age >= 200 ? green : 0;
     } else if (event == Event::Sampling && age < 200) {
       color = rgb(0,n,n);
-    } else if (event == Event::Heartbeat && age < LED_HEARTBEAT_DURATION_MS) {
-      color = green;
     } else {
       event = Event::None;
     }
+    const auto settings = options.load();
+    const auto policy = settings >> 8;
+    const bool fault = mode == State::Halted || mode == State::WifiLost ||
+                       mode == State::MqttLost || (mode == State::Running &&
+                       (mask || event == Event::PublishFailed));
+    if (policy == 2 || (policy == 1 && !fault)) color = 0;
+    const auto scale = [settings](uint8_t channel) {
+      return (channel * (settings & 255) + 50) / 100;
+    };
+    color = rgb(scale(color >> 16), scale(color >> 8), scale(color));
     if (color != previous) {
       rgbLedWrite(RGB_BUILTIN, color >> 16, (color >> 8) & 255, color & 255);
       previous = color;
@@ -97,6 +106,10 @@ void render(void*) {
   }
 }
 } // namespace
+
+void configure(uint8_t mode, uint8_t percent) {
+  options.store((uint32_t(mode) << 8) | percent);
+}
 
 void begin() {
   if (!STATUS_LED_ENABLED) {
@@ -112,16 +125,5 @@ void notify(Event value) {
   Event current = pending.load();
   while (current < value && !pending.compare_exchange_weak(current, value)) {}
 }
-
-void heartbeat() {
-  static uint32_t last = 0;
-  const uint32_t now = millis();
-  if (now - last >= LED_HEARTBEAT_INTERVAL_MS) {
-    last = now;
-    Event idle = Event::None;
-    pending.compare_exchange_strong(idle, Event::Heartbeat);
-  }
-}
-
 
 } // namespace StatusLed

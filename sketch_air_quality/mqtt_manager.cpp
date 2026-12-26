@@ -121,6 +121,8 @@ void cacheMeasurement(const Measurement& update) {
   }
 }
 
+bool mqttSessionActive() { return session; }
+
 void maintainMqtt(bool wifi) {
   if (!wifi) {
     if (session) transport.stop();
